@@ -1,7 +1,7 @@
 const pool = require('../config/db');
 const bcrypt = require('bcrypt');
 
-// CREATE (Your existing register function, matched to your 'password' column)
+// REGISTER USER ------------------------------------------------------------------------------------------------------
 const registerUser = async (req, res) => {
   const { username, email, password } = req.body;
   if (!username || !email || !password) {
@@ -13,7 +13,7 @@ const registerUser = async (req, res) => {
     const query = `
       INSERT INTO users (username, email, password)
       VALUES ($1, $2, $3)
-      RETURNING id, username, email, created_at;
+      RETURNING id, username, email, role, created_at;
     `;
     const result = await pool.query(query, [username, email, hashedPassword]);
     res.status(201).json(result.rows[0]);
@@ -49,7 +49,7 @@ const loginUser = async (req, res) => {
     }
 
     const accessToken = jwt.sign(
-      { id: user.id, username: user.username },
+      { id: user.id, username: user.username, role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: '15m' }
     );
@@ -72,7 +72,13 @@ const loginUser = async (req, res) => {
     res.json({
       message: 'Login successful',
       accessToken,
-      user: { id: user.id, username: user.username, email: user.email }
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        created_at: user.created_at
+      }
     });
   } catch (err) {
     console.error(err);
@@ -88,15 +94,18 @@ const refreshAccessToken = async (req, res) => {
   }
 
   try{
-    const decoded = jwt.verify(refreshToken, proccess.env.JWT_REFRESH_SECRET);
-    const result = await pool.query('SELECT * FROM users WHERE id = $1', [decoded.id]);
-    const user = result.rows;
+    const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
+    const result = await pool.query(
+      'SELECT id, username, role, refresh_token FROM users WHERE id = $1',
+      [decoded.id]
+    );
+    const user = result.rows[0];
 
-    if(!user || user.refresh_token !== refreshToken) {
+    if (!user || user.refresh_token !== refreshToken) {
       return res.status(403).json({ error: 'Invalid or revoked refresh token' });
     }
     const newAccessToken = jwt.sign(
-      { id: user.id, username: user.username },
+      { id: user.id, username: user.username, role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: '15m' }
     )
@@ -122,7 +131,7 @@ const logoutUser = async ( req, res ) => {
 const getAllUsers = async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, username, email, created_at FROM users ORDER BY id ASC'
+      'SELECT id, username, email, role, created_at FROM users ORDER BY id ASC'
     );
     res.json(result.rows);
   } catch (err) {
@@ -135,7 +144,7 @@ const getUserById = async (req, res) => {
   const { id } = req.params;
   try {
     const result = await pool.query(
-      'SELECT id, username, email, created_at FROM users WHERE id = $1',
+      'SELECT id, username, email, role, created_at FROM users WHERE id = $1',
       [id]
     );
     if (result.rows.length === 0) {
@@ -171,7 +180,7 @@ const updateUser = async (req, res) => {
         email = COALESCE($2, email),
         password = COALESCE($3, password)
       WHERE id = $4
-      RETURNING id, username, email, created_at;
+      RETURNING id, username, email, role, created_at;
     `;
     const result = await pool.query(query, [username, email, hashedPassword, id]);
 
