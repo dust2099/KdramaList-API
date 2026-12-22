@@ -7,6 +7,8 @@ const seriesColumns = `
   release_year AS "releaseYear",
   total_episodes AS "totalEpisodes",
   poster_url AS "posterUrl",
+  poster_position_x AS "posterPositionX",
+  poster_position_y AS "posterPositionY",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;
@@ -69,6 +71,22 @@ const validateSeriesFields = (body, isCreate) => {
     fields.poster_url = null;
   }
 
+  for (const [field, column] of [
+    ['posterPositionX', 'poster_position_x'],
+    ['posterPositionY', 'poster_position_y'],
+  ]) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) {
+      const position = body[field];
+      if (!Number.isInteger(position) || position < 0 || position > 100) {
+        errors.push(`${field} must be an integer between 0 and 100`);
+      } else {
+        fields[column] = position;
+      }
+    } else if (isCreate) {
+      fields[column] = 50;
+    }
+  }
+
   return { fields, errors };
 };
 
@@ -112,8 +130,11 @@ const createSeries = async (req, res) => {
 
   try {
     const result = await pool.query(
-      `INSERT INTO series (title, synopsis, release_year, total_episodes, poster_url)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO series (
+         title, synopsis, release_year, total_episodes, poster_url,
+         poster_position_x, poster_position_y
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING ${seriesColumns}`,
       [
         fields.title,
@@ -121,6 +142,8 @@ const createSeries = async (req, res) => {
         fields.release_year,
         fields.total_episodes,
         fields.poster_url,
+        fields.poster_position_x,
+        fields.poster_position_y,
       ]
     );
     res.status(201).json(result.rows[0]);
@@ -197,6 +220,7 @@ const getMySeries = async (req, res) => {
          s.total_episodes AS "totalEpisodes",
          s.poster_url AS "posterUrl",
          us.is_favorite AS "isFavorite",
+         us.is_finished AS "isFinished",
          ARRAY(
            SELECT episode_number
            FROM user_series_episodes
@@ -208,6 +232,7 @@ const getMySeries = async (req, res) => {
        WHERE us.user_id = $1
          AND (
            us.is_favorite = TRUE
+           OR us.is_finished = TRUE
            OR EXISTS (
              SELECT 1 FROM user_series_episodes ue
              WHERE ue.user_id = us.user_id AND ue.series_id = us.series_id
@@ -250,6 +275,73 @@ const setFavorite = async (req, res) => {
   }
 };
 
+const setFinished = async (req, res) => {
+  if (!validId(req.params.seriesId)) {
+    return res.status(400).json({ error: 'Invalid series id' });
+  }
+  if (typeof req.body.isFinished !== 'boolean') {
+    return res.status(400).json({ error: 'isFinished must be a boolean' });
+  }
+
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    const seriesResult = await client.query(
+      'SELECT total_episodes FROM series WHERE id = $1',
+      [req.params.seriesId]
+    );
+    if (seriesResult.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Series not found' });
+    }
+    const totalEpisodes = seriesResult.rows[0].total_episodes;
+    if (req.body.isFinished && totalEpisodes === null) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Episode count is required to mark a series finished' });
+    }
+
+    await client.query(
+      `INSERT INTO user_series (user_id, series_id, is_finished)
+       SELECT $1, id, $3 FROM series WHERE id = $2
+       ON CONFLICT (user_id, series_id)
+       DO UPDATE SET is_finished = EXCLUDED.is_finished`,
+      [req.user.id, req.params.seriesId, req.body.isFinished]
+    );
+
+    if (req.body.isFinished) {
+      await client.query(
+        `INSERT INTO user_series_episodes (user_id, series_id, episode_number)
+         SELECT $1, $2, episode_number
+         FROM generate_series(1, $3::integer) AS generated_episode(episode_number)
+         ON CONFLICT (user_id, series_id, episode_number) DO NOTHING`,
+        [req.user.id, req.params.seriesId, totalEpisodes]
+      );
+    } else {
+      await client.query(
+        'DELETE FROM user_series_episodes WHERE user_id = $1 AND series_id = $2',
+        [req.user.id, req.params.seriesId]
+      );
+    }
+
+    await client.query('COMMIT');
+    res.status(204).end();
+  } catch (err) {
+    if (client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        console.error('Finished status rollback failed:', rollbackError);
+      }
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Server error' });
+  } finally {
+    if (client) client.release();
+  }
+};
+
 const markEpisodeWatched = async (req, res) => {
   if (!validId(req.params.seriesId)) {
     return res.status(400).json({ error: 'Invalid series id' });
@@ -275,7 +367,8 @@ const markEpisodeWatched = async (req, res) => {
     await pool.query(
       `INSERT INTO user_series (user_id, series_id)
        VALUES ($1, $2)
-       ON CONFLICT (user_id, series_id) DO NOTHING`,
+       ON CONFLICT (user_id, series_id)
+       DO UPDATE SET is_finished = FALSE`,
       [req.user.id, req.params.seriesId]
     );
     await pool.query(
@@ -310,6 +403,10 @@ const unmarkEpisodeWatched = async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Watched episode not found' });
     }
+    await pool.query(
+      'UPDATE user_series SET is_finished = FALSE WHERE user_id = $1 AND series_id = $2',
+      [req.user.id, req.params.seriesId]
+    );
     res.status(204).end();
   } catch (err) {
     console.error(err);
@@ -325,6 +422,7 @@ module.exports = {
   deleteSeries,
   getMySeries,
   setFavorite,
+  setFinished,
   markEpisodeWatched,
   unmarkEpisodeWatched,
 };

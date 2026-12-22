@@ -22,11 +22,21 @@ CREATE TABLE IF NOT EXISTS series (
   release_year INTEGER CHECK (release_year IS NULL OR release_year BETWEEN 1800 AND 3000),
   total_episodes INTEGER CHECK (total_episodes IS NULL OR total_episodes > 0),
   poster_url TEXT,
+  poster_position_x SMALLINT NOT NULL DEFAULT 50 CHECK (poster_position_x BETWEEN 0 AND 100),
+  poster_position_y SMALLINT NOT NULL DEFAULT 50 CHECK (poster_position_y BETWEEN 0 AND 100),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS series_title_idx ON series (title);
+
+ALTER TABLE series
+ADD COLUMN IF NOT EXISTS poster_position_x SMALLINT NOT NULL DEFAULT 50
+CHECK (poster_position_x BETWEEN 0 AND 100);
+
+ALTER TABLE series
+ADD COLUMN IF NOT EXISTS poster_position_y SMALLINT NOT NULL DEFAULT 50
+CHECK (poster_position_y BETWEEN 0 AND 100);
 
 CREATE TABLE IF NOT EXISTS user_series (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -35,6 +45,9 @@ CREATE TABLE IF NOT EXISTS user_series (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (user_id, series_id)
 );
+
+ALTER TABLE user_series
+ADD COLUMN IF NOT EXISTS is_finished BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS user_series_episodes (
   user_id INTEGER NOT NULL,
